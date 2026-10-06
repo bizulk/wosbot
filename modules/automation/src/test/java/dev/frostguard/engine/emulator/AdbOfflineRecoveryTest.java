@@ -29,7 +29,7 @@ class AdbOfflineRecoveryTest {
             @Override protected String getDeviceSerial(String index) { return "127.0.0.1:16416"; }
             @Override public boolean isRunning(String index) { return true; }
             @Override public void launchEmulator(String index) { throw new AssertionError("unexpected launch"); }
-            @Override public void closeEmulator(String index) { throw new AssertionError("unexpected shutdown"); }
+            @Override protected EmulatorStopCycle.CommandOutcome requestVendorStop(String index) { throw new AssertionError("unexpected shutdown"); }
             @Override protected IDevice findDevice(String index) {
                 return (IDevice) Proxy.newProxyInstance(IDevice.class.getClassLoader(), new Class<?>[] { IDevice.class },
                         (proxy, method, args) -> method.getName().equals("isOnline") && Files.exists(marker));
@@ -45,7 +45,7 @@ class AdbOfflineRecoveryTest {
             @Override protected String getDeviceSerial(String index) { return "emulator-5554"; }
             @Override public boolean isRunning(String index) { return true; }
             @Override public void launchEmulator(String index) { throw new AssertionError("unexpected launch"); }
-            @Override public void closeEmulator(String index) { throw new AssertionError("unexpected shutdown"); }
+            @Override protected EmulatorStopCycle.CommandOutcome requestVendorStop(String index) { throw new AssertionError("unexpected shutdown"); }
             @Override protected void restartAdbServer() { recovered.set(true); }
             @Override protected IDevice findDevice(String index) {
                 return (IDevice) Proxy.newProxyInstance(IDevice.class.getClassLoader(), new Class<?>[] { IDevice.class },
@@ -67,7 +67,7 @@ class AdbOfflineRecoveryTest {
             @Override protected String getDeviceSerial(String index) { return "emulator-5554"; }
             @Override public boolean isRunning(String index) { return true; }
             @Override public void launchEmulator(String index) { throw new AssertionError("unexpected launch"); }
-            @Override public void closeEmulator(String index) { throw new AssertionError("unexpected shutdown"); }
+            @Override protected EmulatorStopCycle.CommandOutcome requestVendorStop(String index) { throw new AssertionError("unexpected shutdown"); }
             @Override public void restartAdb() { }
             @Override protected IDevice findDevice(String index) {
                 return (IDevice) Proxy.newProxyInstance(IDevice.class.getClassLoader(), new Class<?>[] { IDevice.class },

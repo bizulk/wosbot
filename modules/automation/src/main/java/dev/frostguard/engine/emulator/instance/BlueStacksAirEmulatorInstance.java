@@ -100,10 +100,8 @@ public class BlueStacksAirEmulatorInstance extends EmulatorInstance {
     }
 
     @Override
-    public void closeEmulator(String emulatorNumber) {
-        LOG.info(
-                "BlueStacks instance {} left running (no CLI shutdown). Use BlueStacks UI or force-stop the game via ADB if needed.",
-                emulatorNumber);
+    protected dev.frostguard.engine.emulator.EmulatorStopCycle.Probe probeHostState(String emulatorNumber) {
+        return dev.frostguard.engine.emulator.EmulatorStopCycle.Probe.UNKNOWN;
     }
 
     @Override
