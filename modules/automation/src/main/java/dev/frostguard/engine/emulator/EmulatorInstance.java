@@ -405,6 +405,15 @@ public abstract class EmulatorInstance {
     }
 
     private <T> T retryLoop(String idx, Function<IDevice, T> action, String tag, String prefix) {
+        if (prefix.startsWith("post-")) {
+            try {
+                if (!waitForAndroidReady(idx)) return null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new ADBConnectionException("Interrupted while awaiting Android after " + prefix + tag, e);
+            }
+        }
+        boolean verifyReadiness = "installed".equals(tag);
         for (int i = 1; i <= RETRY_CEILING; i++) {
             if (Thread.currentThread().isInterrupted())
                 throw new ADBConnectionException("Interrupted during " + prefix + tag);
@@ -412,10 +421,14 @@ public abstract class EmulatorInstance {
                 IDevice d = findDevice(idx);
                 if (d == null) { if (i == RETRY_CEILING / 2) restartAdb(); sleep(INTER_RETRY_MS / 2); continue; }
                 if (!d.isOnline()) {
-                    if (i == RETRY_CEILING / 2) reconnectOfflineDevice(idx);
+                    if (i == RETRY_CEILING / 2) {
+                        reconnectOfflineDevice(idx);
+                        verifyReadiness = true;
+                    }
                     sleep(2000);
                     continue;
                 }
+                if (verifyReadiness && !waitForAndroidReady(idx)) return null;
                 return action.apply(d);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -427,6 +440,26 @@ public abstract class EmulatorInstance {
             }
         }
         return null;
+    }
+
+    private boolean waitForAndroidReady(String idx) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Android readiness interrupted");
+            IDevice device = findDevice(idx);
+            if (device != null && device.isOnline()) {
+                try {
+                    CollectingOutputReceiver receiver = new CollectingOutputReceiver();
+                    device.executeShellCommand("getprop sys.boot_completed", receiver, 5, TimeUnit.SECONDS);
+                    if ("1".equals(receiver.getOutput().trim())) return true;
+                } catch (Exception e) {
+                    LOG.debug("Android readiness probe failed for {}: {}", idx, e.getMessage());
+                }
+            }
+            Thread.sleep(2000);
+        }
+        LOG.warn("Android readiness was not confirmed for emulator {} within two minutes", idx);
+        return false;
     }
 
     // --- ADB health check ---

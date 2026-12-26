@@ -900,11 +900,41 @@ public class TaskQueue {
         } else if (ex instanceof ProfileInReconnectStateException) {
             onReconnectNeeded((ProfileInReconnectStateException) ex);
         } else if (ex instanceof ADBConnectionException) {
-            emitErrorTask(task, "ADB error: " + ex.getMessage());
-            enqueue(DelayedTaskRegistry.create(TpDailyTaskEnum.INITIALIZE, profile));
+            deferAfterAdbFailure(task, ex);
+
         } else {
             routeUnexpectedFailure(task, ex);
         }
+    }
+
+    private void deferAfterAdbFailure(DelayedTask task, Exception failure) {
+        LocalDateTime retryAt = LocalDateTime.now().plusMinutes(15);
+        DelayedTask initialize;
+        if (task.getTpTask() == TpDailyTaskEnum.INITIALIZE) {
+            initialize = task;
+        } else {
+            if (task.isRecurring()) {
+                task.reschedule(retryAt);
+            }
+            initialize = DelayedTaskRegistry.create(TpDailyTaskEnum.INITIALIZE, profile);
+        }
+        applyProfileCooldown(initialize, statusModel, retryAt);
+        idleWakeInitializationPending = true;
+        idleWakeInitializationForceNow = false;
+        profileCooldownStatus = "COOLDOWN - ADB recovery failed - retry " + retryAt.format(TS_FMT);
+        if (initialize != task) {
+            enqueue(initialize);
+            recordScheduleAdjustment(initialize);
+        }
+        EmulatorStopResult stop = requestIdleEmulatorStop();
+        boolean released = false;
+        if (stop.confirmed()) {
+            released = releaseBlockedProfileSlot(task);
+        }
+        emitErrorTask(task, "ADB recovery failed: " + failure.getMessage()
+                + "; retryAt=" + retryAt.format(TS_FMT) + "; shutdown=" + stop.status()
+                + "; slotReleased=" + released + "; evidence=" + stop.evidence());
+        broadcastStatus(profileCooldownStatus);
     }
 
     private void routeUnexpectedFailure(DelayedTask task, Exception failure) {
@@ -1360,8 +1390,12 @@ public class TaskQueue {
         return deviceBridge.closeEmulator(profile.getEmulatorNumber());
     }
 
+    protected boolean supportsPcSleep() {
+        return dev.frostguard.api.platform.PlatformPaths.isWindows();
+    }
+
     boolean triggerPcSleep(LocalDateTime wakeAt) {
-        if (!dev.frostguard.api.platform.PlatformPaths.isWindows()) {
+        if (!supportsPcSleep()) {
             emitError("PC sleep idle policy is only supported on Windows");
             return false;
         }

@@ -70,6 +70,11 @@ class TaskQueueEmulatorStopTest {
         }
 
         @Override
+        protected boolean supportsPcSleep() {
+            return true;
+        }
+
+        @Override
         protected EmulatorStopResult requestIdleEmulatorStop() {
             stopRequests++;
             return new EmulatorStopResult(stopStatus, EmulatorStopResult.Method.VENDOR, "observed state");
