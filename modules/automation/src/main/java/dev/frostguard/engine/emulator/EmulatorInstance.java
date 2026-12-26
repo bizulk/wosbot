@@ -68,6 +68,19 @@ public abstract class EmulatorInstance {
         } finally { bridgeMtx.unlock(); }
     }
 
+    protected void restartAdbServer() {
+        bridgeMtx.lock();
+        try {
+            LOG.warn("Restarting shared ADB server; other devices may be interrupted");
+            if (!killAdb()) {
+                throw new ADBConnectionException("Failed to stop shared ADB server");
+            }
+            restartAdb();
+        } finally {
+            bridgeMtx.unlock();
+        }
+    }
+
     private void teardown() {
         AndroidDebugBridge.disconnectBridge(5000, TimeUnit.MILLISECONDS);
         AndroidDebugBridge.terminate();
@@ -77,12 +90,24 @@ public abstract class EmulatorInstance {
         return dev.frostguard.api.platform.PlatformPaths.resolveAdbPath(consolePath);
     }
 
-    private void killAdb() {
+    private boolean killAdb() {
         try {
-            Process p = new ProcessBuilder(adbPath(), "kill-server")
-                    .directory(new File(adbPath()).getParentFile()).start();
-            if (!p.waitFor(10, TimeUnit.SECONDS)) p.destroyForcibly();
-        } catch (Exception e) { LOG.error("kill-server failed: {}", e.getMessage()); }
+            BoundedProcessRunner.ProcessResult result = BoundedProcessRunner.run(
+                    new ProcessBuilder(adbPath(), "kill-server")
+                            .directory(new File(adbPath()).getParentFile()), Duration.ofSeconds(10));
+            if (result.timedOut() || result.exitCode() != 0) {
+                LOG.error("ADB kill-server failed: timeout={}, exitCode={}", result.timedOut(), result.exitCode());
+                return false;
+            }
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("ADB kill-server interrupted");
+            return false;
+        } catch (IOException e) {
+            LOG.error("ADB kill-server failed: {}", e.getMessage());
+            return false;
+        }
     }
 
     public String getAdbPath()                     { return adbPath(); }
@@ -141,6 +166,28 @@ public abstract class EmulatorInstance {
         return false;
     }
 
+    private void reconnectOfflineDevice(String idx) throws InterruptedException {
+        String serial = getDeviceSerial(idx);
+        if (serial == null || !serial.matches("127\\.0\\.0\\.1:[0-9]+")) {
+            LOG.warn("Cannot safely reconnect offline ADB target {}", serial);
+            return;
+        }
+        invalidateDeviceCache(idx);
+        LOG.warn("Reconnecting offline ADB target {}", serial);
+        try {
+            BoundedProcessRunner.ProcessResult result = BoundedProcessRunner.run(
+                    new ProcessBuilder(adbPath(), "disconnect", serial)
+                            .directory(new File(adbPath()).getParentFile()), ADB_CONNECT_TIMEOUT);
+            if (result.timedOut()) {
+                LOG.warn("ADB disconnect timed out for {}", serial);
+                return;
+            }
+            adbConnect(serial);
+        } catch (IOException e) {
+            LOG.warn("ADB disconnect failed for {}: {}", serial, e.getMessage());
+        }
+    }
+
     // --- caching ---
 
     protected IDevice getCachedDevice(String idx) throws InterruptedException {
@@ -175,6 +222,14 @@ public abstract class EmulatorInstance {
         T result = retryLoop(idx, action, tag, "");
         if (result != null) return result;
 
+        // An offline transport may outlive its emulator; restart the shared server only
+        // after targeted recovery and ordinary retries have failed.
+        if (Thread.currentThread().isInterrupted())
+            throw new ADBConnectionException("Interrupted before ADB server recovery for " + tag);
+        restartAdbServer();
+        result = retryLoop(idx, action, tag, "post-ADB-restart ");
+        if (result != null) return result;
+
         // Phase 2: emulator restart
         if (Thread.currentThread().isInterrupted())
             throw new ADBConnectionException("Interrupted before recovery for " + tag);
@@ -196,7 +251,11 @@ public abstract class EmulatorInstance {
             try {
                 IDevice d = findDevice(idx);
                 if (d == null) { if (i == RETRY_CEILING / 2) restartAdb(); sleep(INTER_RETRY_MS / 2); continue; }
-                if (!d.isOnline()) { sleep(2000); continue; }
+                if (!d.isOnline()) {
+                    if (i == RETRY_CEILING / 2) reconnectOfflineDevice(idx);
+                    sleep(2000);
+                    continue;
+                }
                 return action.apply(d);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
